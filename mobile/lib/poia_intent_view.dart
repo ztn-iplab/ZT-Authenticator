@@ -80,6 +80,8 @@ class PoiaFieldGroups {
     this.accountFields = const [],
     this.purposeFields = const [],
     this.otherFields = const [],
+    this.senderDetails = const [],
+    this.recipientDetails = const [],
   });
 
   final MapEntry<String, String>? actionField;
@@ -89,6 +91,13 @@ class PoiaFieldGroups {
   final List<MapEntry<String, String>> accountFields;
   final List<MapEntry<String, String>> purposeFields;
   final List<MapEntry<String, String>> otherFields;
+
+  /// The source account, shown under the sender in a transfer row.
+  final List<MapEntry<String, String>> senderDetails;
+
+  /// The payee's bank and full account number, shown under the recipient in
+  /// a transfer row, so the payee is read as one unit: name, bank, account.
+  final List<MapEntry<String, String>> recipientDetails;
 }
 
 const Set<String> _recipientPrimaryKeys = {
@@ -111,6 +120,11 @@ const Set<String> _accountKeys = {
   'new daily limit',
 };
 const Set<String> _purposeKeys = {'purpose'};
+const Set<String> _recipientDetailKeys = {
+  'beneficiary bank',
+  'beneficiary account number',
+};
+const Set<String> _senderDetailKeys = {'from account'};
 
 /// Buckets an already-verified, flattened field list (as produced by
 /// `verifiedDisplayFields` in main.dart) into presentation groups purely for
@@ -125,6 +139,8 @@ PoiaFieldGroups classifyPoiaFields(List<MapEntry<String, String>> fields) {
   final accountFields = <MapEntry<String, String>>[];
   final purposeFields = <MapEntry<String, String>>[];
   final otherFields = <MapEntry<String, String>>[];
+  final senderDetails = <MapEntry<String, String>>[];
+  final recipientDetails = <MapEntry<String, String>>[];
 
   for (final field in fields) {
     final key = field.key.trim().toLowerCase();
@@ -138,6 +154,10 @@ PoiaFieldGroups classifyPoiaFields(List<MapEntry<String, String>> fields) {
       recipientField = field;
     } else if (recipientFallback == null && key == _recipientFallbackKey) {
       recipientFallback = field;
+    } else if (_recipientDetailKeys.contains(key)) {
+      recipientDetails.add(field);
+    } else if (_senderDetailKeys.contains(key)) {
+      senderDetails.add(field);
     } else if (_accountKeys.contains(key) ||
         key.startsWith('committed resource')) {
       accountFields.add(field);
@@ -147,6 +167,12 @@ PoiaFieldGroups classifyPoiaFields(List<MapEntry<String, String>> fields) {
       otherFields.add(field);
     }
   }
+
+  // Read as banking apps show a payee: name, then bank, then account number.
+  const detailOrder = ['beneficiary bank', 'beneficiary account number'];
+  recipientDetails.sort((a, b) => detailOrder
+      .indexOf(a.key.trim().toLowerCase())
+      .compareTo(detailOrder.indexOf(b.key.trim().toLowerCase())));
 
   if (recipientFallback != null) {
     if (recipientField == null) {
@@ -164,6 +190,8 @@ PoiaFieldGroups classifyPoiaFields(List<MapEntry<String, String>> fields) {
     accountFields: accountFields,
     purposeFields: purposeFields,
     otherFields: otherFields,
+    senderDetails: senderDetails,
+    recipientDetails: recipientDetails,
   );
 }
 
@@ -302,6 +330,11 @@ class _PoiaIntentSummaryState extends State<PoiaIntentSummary>
     final showTransferRow =
         groups.recipientField != null && groups.amountField != null &&
         (groups.actionField?.value.toLowerCase().contains('transfer') ?? false);
+    // Without a transfer row the details have no avatar to sit under, so they
+    // are listed with the accounts instead; nothing is dropped either way.
+    final accountFields = showTransferRow
+        ? groups.accountFields
+        : [...groups.senderDetails, ...groups.recipientDetails, ...groups.accountFields];
 
     return AnimatedBuilder(
       animation: _controller,
@@ -324,6 +357,8 @@ class _PoiaIntentSummaryState extends State<PoiaIntentSummary>
             _TransferDirectionRow(
               youLabel: widget.youLabel,
               recipientField: groups.recipientField!,
+              senderDetails: groups.senderDetails,
+              recipientDetails: groups.recipientDetails,
               controller: _controller,
               emphasis: _emphasis,
               reduceMotion: reduceMotion,
@@ -347,12 +382,12 @@ class _PoiaIntentSummaryState extends State<PoiaIntentSummary>
           if (groups.amountField == null && groups.currencyField != null)
             _FieldSection(title: 'Currency', icon: Icons.payments_outlined,
                 fields: [groups.currencyField!], valueFontSize: 18),
-          if (groups.accountFields.isNotEmpty) ...[
+          if (accountFields.isNotEmpty) ...[
             const SizedBox(height: 14),
             _FieldSection(
               title: 'Account / resource',
               icon: Icons.account_balance_outlined,
-              fields: groups.accountFields,
+              fields: accountFields,
               valueFontSize: 18,
             ),
           ],
@@ -467,6 +502,8 @@ class _TransferDirectionRow extends StatefulWidget {
   const _TransferDirectionRow({
     required this.youLabel,
     required this.recipientField,
+    this.senderDetails = const [],
+    this.recipientDetails = const [],
     required this.controller,
     required this.emphasis,
     required this.reduceMotion,
@@ -474,6 +511,8 @@ class _TransferDirectionRow extends StatefulWidget {
 
   final String youLabel;
   final MapEntry<String, String> recipientField;
+  final List<MapEntry<String, String>> senderDetails;
+  final List<MapEntry<String, String>> recipientDetails;
   final AnimationController controller;
   final Animation<double> emphasis;
   final bool reduceMotion;
@@ -513,7 +552,9 @@ class _TransferDirectionRowState extends State<_TransferDirectionRow>
       parent: widget.controller,
       curve: const Interval(0.25, 0.9, curve: Curves.easeOut),
     );
-    final recipientCaption = shortDisplayName(widget.recipientField.value);
+    // The caption is the only place the recipient appears, so it carries the
+    // full signed value (e.g. the payee's full name), not a shortened form.
+    final recipientCaption = widget.recipientField.value.trim();
     return AnimatedBuilder(
       animation: widget.emphasis,
       builder: (context, _) {
@@ -533,6 +574,9 @@ class _TransferDirectionRowState extends State<_TransferDirectionRow>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
+                // Top-aligned so both avatars stay level when one side has
+                // more detail lines under its caption than the other.
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(flex: 2, child: Column(
                     children: [
@@ -547,10 +591,13 @@ class _TransferDirectionRowState extends State<_TransferDirectionRow>
                             color: ZtIamColors.textPrimary, fontSize: 16,
                             fontWeight: FontWeight.w700, height: 1.15),
                       ),
+                      ...widget.senderDetails.map(_detailLine),
                     ],
                   )),
                   Expanded(
-                    child: SizedBox(
+                    child: Container(
+                      // Centres the 26-high arrow on the 52-high avatars.
+                      margin: const EdgeInsets.only(top: 13),
                       height: 26,
                       child: AnimatedBuilder(
                         animation: Listenable.merge(
@@ -623,6 +670,7 @@ class _TransferDirectionRowState extends State<_TransferDirectionRow>
                               fontWeight: FontWeight.w700, height: 1.15),
                         ),
                       ),
+                      ...widget.recipientDetails.map(_detailLine),
                     ],
                   )),
                 ],
@@ -633,6 +681,22 @@ class _TransferDirectionRowState extends State<_TransferDirectionRow>
       },
     );
   }
+}
+
+/// One detail under an avatar caption, at full value: the payee's bank and
+/// account number under the recipient, the source account under the sender.
+Widget _detailLine(MapEntry<String, String> field) {
+  final key = field.key.trim().toLowerCase();
+  final text = key == 'from account' ? 'Account ${field.value}' : field.value;
+  return Padding(
+    padding: const EdgeInsets.only(top: 2),
+    child: Text(
+      text,
+      textAlign: TextAlign.center,
+      style: const TextStyle(
+          color: ZtIamColors.textSecondary, fontSize: 14, height: 1.15),
+    ),
+  );
 }
 
 class _EmphasizedFieldRow extends StatelessWidget {

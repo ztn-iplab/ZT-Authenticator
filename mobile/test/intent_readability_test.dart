@@ -65,4 +65,36 @@ void main() {
       expect(find.text('123456789012345678901234567890'), findsOneWidget);
     });
   }
+
+  testWidgets('a transfer shows the payee as one unit and needs no extra sections', (tester) async {
+    // Galaxy-class phone: 411 x 868 logical pixels; the dialog content is narrower.
+    tester.view.physicalSize = const Size(1080, 2280);
+    tester.view.devicePixelRatio = 2.625;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const fields = [MapEntry('Action', 'transfer'),
+      MapEntry('amount', '150.00'),
+      MapEntry('beneficiary account number', '400100200300'),
+      MapEntry('beneficiary bank', 'Bank of Kigali'),
+      MapEntry('beneficiary name', 'Bob Mugisha'),
+      MapEntry('currency', 'USD'),
+      MapEntry('from account', '#57'),
+      MapEntry('relying party', 'poia-demo-bank'),
+      MapEntry('authorizing user', 'alice@poia-bank.test')];
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: AlertDialog(
+        content: SizedBox(width: double.maxFinite,
+            child: PoiaIntentSummary(youLabel: 'alice@poia-bank.test', displayFields: fields))))));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // Every signed value appears exactly once.
+    for (final value in ['Bob Mugisha', 'Bank of Kigali', '400100200300', 'Account #57', '150.00 USD']) {
+      expect(find.text(value), findsOneWidget, reason: value);
+    }
+    // The payee and source account sit with the avatars, so no account section is needed.
+    expect(find.text('ACCOUNT / RESOURCE'), findsNothing);
+    // The payee reads name, bank, account number, top to bottom.
+    final bankY = tester.getTopLeft(find.text('Bank of Kigali')).dy;
+    final numberY = tester.getTopLeft(find.text('400100200300')).dy;
+    expect(bankY, lessThan(numberY));
+  });
 }

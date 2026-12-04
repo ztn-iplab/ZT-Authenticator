@@ -35,11 +35,75 @@ Map<String, dynamic> validatedPoiaIntent(Map<String, dynamic> data) {
   return Map<String, dynamic>.from(jsonDecode(raw) as Map);
 }
 
-List<List<String>> verifiedDisplayFields(Map<String, dynamic> intent) {
+// Monetary fields other than the amount, which the amount card pairs with the
+// signed currency itself; these carry the currency inline, as on the web panel.
+const Set<String> _limitKeys = {
+  'new_daily_limit',
+  'current_daily_limit',
+  'daily_transfer_limit',
+};
+
+// An identifier the person cannot check is not shown when the record's signed
+// content (which is what execution re-checks) is shown instead.
+const Map<String, String> _shownByContent = {
+  'beneficiary_id': 'beneficiary_name',
+  'account_id': 'account',
+};
+
+/// '1000000.00' -> '1,000,000.00'; anything that is not a plain decimal is unchanged.
+String groupThousands(String value) {
+  final match = RegExp(r'^(-?)(\d+)(\.\d+)?$').firstMatch(value.trim());
+  if (match == null) {
+    return value;
+  }
+  final digits = match.group(2)!;
+  final grouped = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) {
+      grouped.write(',');
+    }
+    grouped.write(digits[i]);
+  }
+  return '${match.group(1)}$grouped${match.group(3) ?? ''}';
+}
+
+/// Display fields derived from the hash-verified intent only. [principalName]
+/// (this enrolled account's sign-in name) replaces the signed user identifier
+/// only when that identifier is [principalUserId], this account's own.
+List<List<String>> verifiedDisplayFields(Map<String, dynamic> intent,
+    {String principalName = '', String principalUserId = ''}) {
   final fields = <List<String>>[['Action', intent['action'].toString()]];
+  final scope = intent['scope'] as Map? ?? {};
+  final currency = scope['currency']?.toString() ?? '';
   for (final section in ['scope', 'context', 'constraints']) {
     final values = intent[section] as Map? ?? {};
     for (final entry in values.entries) {
+      final key = entry.key.toString();
+      if (section == 'scope' &&
+          _shownByContent.containsKey(key) &&
+          scope.containsKey(_shownByContent[key])) {
+        continue;
+      }
+      if (section == 'scope' && _limitKeys.contains(key) && currency.isNotEmpty) {
+        fields.add([key.replaceAll('_', ' '), '${groupThousands(entry.value.toString())} $currency']);
+        continue;
+      }
+      if (section == 'scope' && key == 'from_account') {
+        // The user's own account, written as the bank's pages write it.
+        fields.add([key.replaceAll('_', ' '), '#${entry.value}']);
+        continue;
+      }
+      if (section == 'context' && key == 'user_id') {
+        // Named as on the relying party's web panel; the sign-in name stands in
+        // for the identifier only when the identifier is this account's own.
+        final ownId = principalName.isNotEmpty && entry.value.toString() == principalUserId;
+        fields.add(['authorizing user', ownId ? principalName : entry.value.toString()]);
+        continue;
+      }
+      if (section == 'context' && key == 'rp_id') {
+        fields.add(['relying party', entry.value.toString()]);
+        continue;
+      }
       if (section == 'constraints' && entry.key == 'expires_in_seconds') {
         // The dialog shows the remaining signed challenge lifetime instead.
         continue;
@@ -875,7 +939,9 @@ class _HomeScreenState extends State<HomeScreen> {
             rpId: rpId,
             baseUrl: baseUrl,
             expiresAt: (data['expires_at'] as num).toInt(),
-            displayFields: verifiedDisplayFields(intentRaw),
+            displayFields: verifiedDisplayFields(intentRaw,
+                principalName: account.displayAccount(),
+                principalUserId: account.userId),
             // Presentation-only metadata alongside the verified intent (a
             // sibling of intent/display_fields/signing_backend in the
             // /api/poia/pending response), never part of the signed payload

@@ -45,4 +45,24 @@ void main() {
     expect(fields.any((pair) => pair[0] == 'single use'), isTrue);
     expect(jsonEncode(intent), before);
   });
+  test('shows signed content instead of identifiers, and limits with currency', () {
+    final intent = {
+      'action': 'limit_change',
+      'scope': {
+        'account': 'Checking account #25',
+        'account_id': 25,
+        'currency': 'USD',
+        'new_daily_limit': '1000000.00',
+      },
+      'context': {'rp_id': 'poia-demo-bank', 'user_id': 14},
+    };
+    final fields = verifiedDisplayFields(intent,
+        principalName: 'alice@poia-bank.test', principalUserId: '14');
+    expect(fields.any((pair) => pair[0] == 'account id'), isFalse);
+    expect(fields.any((pair) => pair[0] == 'relying party' && pair[1] == 'poia-demo-bank'), isTrue);
+    expect(fields.any((pair) => pair[0] == 'new daily limit' && pair[1] == '1,000,000.00 USD'), isTrue);
+    expect(fields.any((pair) => pair[0] == 'authorizing user' && pair[1] == 'alice@poia-bank.test'), isTrue);
+    final other = verifiedDisplayFields(intent, principalName: 'alice@poia-bank.test', principalUserId: '99');
+    expect(other.any((pair) => pair[0] == 'authorizing user' && pair[1] == '14'), isTrue);
+  });
 }
